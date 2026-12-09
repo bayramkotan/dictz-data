@@ -34,10 +34,11 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 10
+      max-parallel: 6
       matrix:
         edition: [en, de, fr, es, ru, tr, pl, nl, zh, el, it, pt, ja, ko, ku, th, cs, vi, ms, id, simple]
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           repository: bayramkotan/dictz
@@ -66,7 +67,8 @@ jobs:
         run: |
           e="${{ matrix.edition }}"
           tag="${GITHUB_REF_NAME}-$e"
-          min=300; [ "$e" = en ] && min=1000
+          # fewer, bigger dictionaries: GitHub allows about 500 uploads an hour
+          min=500; [ "$e" = en ] && min=2000
           python dictz/scripts/wiktionary_build.py --edition "$e" --input /mnt/work/in.jsonl.gz \
             --out /mnt/work/out --min-words "$min" \
             --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag/"
@@ -79,11 +81,10 @@ jobs:
           e="${{ matrix.edition }}"
           tag="${GITHUB_REF_NAME}-$e"
           ls /mnt/work/out/*.zip >/dev/null 2>&1 || { echo "no dictionaries"; exit 0; }
-          gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
-            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "Wiktionary dictionaries: $e ($GITHUB_REF_NAME)" \
-              --notes "StarDict dictionaries with IPA and sounds from the $e Wiktionary (kaikki.org / wiktextract). Licence: CC BY-SA 4.0 / GFDL, Wiktionary contributors. Installed from the dictz catalog."
-          gh release upload "$tag" -R "$GITHUB_REPOSITORY" /mnt/work/out/*.zip --clobber
+          . scripts/gh_retry.sh
+          ensure_release "$tag" "Wiktionary dictionaries: $e ($GITHUB_REF_NAME)" \
+            "StarDict dictionaries with IPA and sounds from the $e Wiktionary (kaikki.org / wiktextract). Licence: CC BY-SA 4.0 / GFDL, Wiktionary contributors. Installed from the dictz catalog."
+          upload_all "$tag" /mnt/work/out/*.zip
       - uses: actions/upload-artifact@v4
         with:
           name: catalog-${{ matrix.edition }}
@@ -115,11 +116,10 @@ jobs:
         run: |
           tag="${GITHUB_REF_NAME}-extra"
           ls out/*.zip >/dev/null 2>&1 || { echo "no dictionaries"; exit 0; }
-          gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
-            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "WordNet, GCIDE, JMdict, CC-CEDICT, OpenThesaurus ($GITHUB_REF_NAME)" \
-              --notes "Free dictionaries next to Wiktionary; each names its licence in the catalog."
-          gh release upload "$tag" -R "$GITHUB_REPOSITORY" out/*.zip --clobber
+          . scripts/gh_retry.sh
+          ensure_release "$tag" "WordNet, GCIDE, JMdict, CC-CEDICT, OpenThesaurus ($GITHUB_REF_NAME)" \
+            "Free dictionaries next to Wiktionary; each names its licence in the catalog."
+          upload_all "$tag" out/*.zip
       - uses: actions/upload-artifact@v4
         with:
           name: catalog-extra
@@ -168,11 +168,10 @@ jobs:
         run: |
           tag="${GITHUB_REF_NAME}-merged"
           ls /mnt/work/out/*.zip >/dev/null 2>&1 || { echo "nothing merged"; exit 0; }
-          gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
-            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "dictz English, Japanese, Chinese ($GITHUB_REF_NAME)" \
-              --notes "Big dictionaries made of several free sources, each in its own block. Licence: CC BY-SA 4.0."
-          gh release upload "$tag" -R "$GITHUB_REPOSITORY" /mnt/work/out/*.zip --clobber
+          . scripts/gh_retry.sh
+          ensure_release "$tag" "dictz English, Japanese, Chinese ($GITHUB_REF_NAME)" \
+            "Big dictionaries made of several free sources, each in its own block. Licence: CC BY-SA 4.0."
+          upload_all "$tag" /mnt/work/out/*.zip
       - uses: actions/upload-artifact@v4
         with:
           name: catalog-merged
@@ -185,8 +184,9 @@ jobs:
     if: ${{ !cancelled() }}
     needs: [edition, extra, merge]
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 60
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/checkout@v4
         with:
           repository: bayramkotan/dictz
@@ -206,8 +206,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view catalog -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
-            gh release create catalog -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-              --title "catalog.json" \
-              --notes "The list of the Wiktionary dictionaries, read by every dictz (built-in source dictz-data)."
-          gh release upload catalog -R "$GITHUB_REPOSITORY" catalog.json --clobber
+          . scripts/gh_retry.sh
+          ensure_release catalog "catalog.json" \
+            "The list of the dictionaries, read by every dictz (built-in source dictz-data)."
+          upload_all catalog catalog.json
