@@ -1,0 +1,122 @@
+# dictz-data — the Wiktionary dictionaries of the dictz catalog.
+#
+# Push a v* tag (on a commit whose title starts with that version, e.g.
+# "v0.0.1: Wiktionary dictionaries with IPA and sounds") → every Wiktionary
+# edition of kaikki.org (wiktextract) becomes StarDict dictionaries with IPA
+# and sounds, built by scripts/wiktionary_build.py of github.com/bayramkotan/dictz
+# (main): one prerelease "<tag>-<edition>" of zips per edition, then
+# catalog.json on the release "catalog" — the address dictz's built-in source
+# dictz-data includes (docs/dictz-data/catalog.json), so every installed dictz,
+# desktop and phone, sees them at its next catalog refresh.
+#
+# Built only here, in kotan-tech/dictz-data (the tag goes only to this copy).
+
+name: Build
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  edition:
+    name: Wiktionary · ${{ matrix.edition }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        edition: [en, de, fr, es, ru, tr, pl, nl, zh, el, it, pt, ja, ko, ku, th, cs, vi, ms, id, simple]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: bayramkotan/dictz
+          ref: main
+          path: dictz
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install orjson
+      - name: Work folder on the big disk
+        run: |
+          sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
+          df -h / /mnt
+      - name: Download the edition from kaikki.org
+        run: |
+          e="${{ matrix.edition }}"
+          if [ "$e" = en ]; then
+            url=https://kaikki.org/dictionary/raw-wiktextract-data.jsonl.gz
+          else
+            url="https://kaikki.org/dictionary/downloads/$e/$e-extract.jsonl.gz"
+          fi
+          curl -fL --retry 5 --retry-delay 30 -A "dictz-data builder (+https://dictz.net)" \
+            -o /mnt/work/in.jsonl.gz "$url"
+          ls -lh /mnt/work/in.jsonl.gz
+      - name: Build the dictionaries
+        run: |
+          e="${{ matrix.edition }}"
+          tag="${GITHUB_REF_NAME}-$e"
+          min=300; [ "$e" = en ] && min=1000
+          python dictz/scripts/wiktionary_build.py --edition "$e" --input /mnt/work/in.jsonl.gz \
+            --out /mnt/work/out --min-words "$min" \
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/$tag/"
+          rm -f /mnt/work/in.jsonl.gz
+          ls /mnt/work/out/*.zip | wc -l
+      - name: Upload to the release ${{ github.ref_name }}-${{ matrix.edition }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          e="${{ matrix.edition }}"
+          tag="${GITHUB_REF_NAME}-$e"
+          ls /mnt/work/out/*.zip >/dev/null 2>&1 || { echo "no dictionaries"; exit 0; }
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Wiktionary dictionaries: $e ($GITHUB_REF_NAME)" \
+              --notes "StarDict dictionaries with IPA and sounds from the $e Wiktionary (kaikki.org / wiktextract). Licence: CC BY-SA 4.0 / GFDL, Wiktionary contributors. Installed from the dictz catalog."
+          gh release upload "$tag" -R "$GITHUB_REPOSITORY" /mnt/work/out/*.zip --clobber
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catalog-${{ matrix.edition }}
+          path: /mnt/work/out/catalog-${{ matrix.edition }}.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  catalog:
+    name: catalog.json
+    if: ${{ !cancelled() }}
+    needs: edition
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: bayramkotan/dictz
+          ref: main
+          path: dictz
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: catalog-*
+          path: parts
+          merge-multiple: true
+      - name: Merge
+        run: python dictz/scripts/wiktionary_build.py merge catalog.json parts/catalog-*.json
+      - name: Upload to the release "catalog"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view catalog -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create catalog -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "catalog.json" \
+              --notes "The list of the Wiktionary dictionaries, read by every dictz (built-in source dictz-data)."
+          gh release upload catalog -R "$GITHUB_REPOSITORY" catalog.json --clobber
