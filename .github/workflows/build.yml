@@ -1,7 +1,9 @@
 # dictz-data — the Wiktionary dictionaries of the dictz catalog.
 #
 # Push a v* tag (on a commit whose title starts with that version, e.g.
-# "v0.0.1: Wiktionary dictionaries with IPA and sounds") → every Wiktionary
+# "v0.0.2: …") → the free dictionaries of scripts/sources.py (WordNet, GCIDE,
+# JMdict, CC-CEDICT, OpenThesaurus; release "<tag>-extra"), the big merged
+# ones (dictz English / Japanese / Chinese; "<tag>-merged") and every Wiktionary
 # edition of kaikki.org (wiktextract) becomes StarDict dictionaries with IPA
 # and sounds, built by scripts/wiktionary_build.py of github.com/bayramkotan/dictz
 # (main): one prerelease "<tag>-<edition>" of zips per edition, then
@@ -89,10 +91,99 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  extra:
+    name: WordNet, GCIDE, JMdict, CC-CEDICT, OpenThesaurus
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: bayramkotan/dictz
+          ref: main
+          path: dictz
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build
+        run: |
+          python scripts/sources.py extra --out out \
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}-extra/"
+      - name: Upload to the release ${{ github.ref_name }}-extra
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}-extra"
+          ls out/*.zip >/dev/null 2>&1 || { echo "no dictionaries"; exit 0; }
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "WordNet, GCIDE, JMdict, CC-CEDICT, OpenThesaurus ($GITHUB_REF_NAME)" \
+              --notes "Free dictionaries next to Wiktionary; each names its licence in the catalog."
+          gh release upload "$tag" -R "$GITHUB_REPOSITORY" out/*.zip --clobber
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catalog-extra
+          path: out/catalog-extra.json
+          if-no-files-found: warn
+          retention-days: 7
+
+  merge:
+    name: dictz English, Japanese, Chinese (merged)
+    if: ${{ !cancelled() }}
+    needs: [edition, extra]
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: bayramkotan/dictz
+          ref: main
+          path: dictz
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Work folder on the big disk
+        run: sudo mkdir -p /mnt/work && sudo chown "$USER" /mnt/work
+      - name: Get the parts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          t="$GITHUB_REF_NAME"
+          for p in wiktionary-en-en wiktionary-ja-en wiktionary-zh-en; do
+            gh release download "$t-en" -R "$GITHUB_REPOSITORY" -p "$p.zip" -D /mnt/work/in || echo "::warning::$p missing"
+          done
+          for p in wordnet-en-en jmdict-ja-en cedict-zh-en; do
+            gh release download "$t-extra" -R "$GITHUB_REPOSITORY" -p "$p.zip" -D /mnt/work/in || echo "::warning::$p missing"
+          done
+          ls -lh /mnt/work/in || true
+      - name: Merge
+        run: |
+          python scripts/sources.py merge --out /mnt/work/out \
+            --base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}-merged/" \
+            /mnt/work/in/*.zip
+      - name: Upload to the release ${{ github.ref_name }}-merged
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}-merged"
+          ls /mnt/work/out/*.zip >/dev/null 2>&1 || { echo "nothing merged"; exit 0; }
+          gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "dictz English, Japanese, Chinese ($GITHUB_REF_NAME)" \
+              --notes "Big dictionaries made of several free sources, each in its own block. Licence: CC BY-SA 4.0."
+          gh release upload "$tag" -R "$GITHUB_REPOSITORY" /mnt/work/out/*.zip --clobber
+      - uses: actions/upload-artifact@v4
+        with:
+          name: catalog-merged
+          path: /mnt/work/out/catalog-merged.json
+          if-no-files-found: warn
+          retention-days: 7
+
   catalog:
     name: catalog.json
     if: ${{ !cancelled() }}
-    needs: edition
+    needs: [edition, extra, merge]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
